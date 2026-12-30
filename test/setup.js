@@ -114,7 +114,7 @@ listener ${d.wsPort} 127.0.0.1\n${tls}`);
   };
 
   d.startBroker = async () => {
-    d.broker = cp.spawn('mosquitto', ['-c', at('mosquitto.conf')], { stdio: ['ignore', 'ignore', 'inherit'] });
+    d.broker = cp.spawn('mosquitto', ['-c', at('mosquitto.conf')], { stdio: 'ignore' });
     processes.add(d.broker);
     await until('the broker starts', () => fs.existsSync(at('broker.pid')) && new Promise((resolve) => {
       const s = net.connect(d.port, '127.0.0.1', () => { s.destroy(); resolve(true); }).on('error', () => resolve(false));
