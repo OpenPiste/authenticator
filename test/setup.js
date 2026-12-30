@@ -34,11 +34,19 @@ async function until(what, check, ms = 15000) {
   }
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer().once('error', reject);
-    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
-  });
+// Not port 0: the system then picks one from the range that it also uses for outgoing
+// connections, and another test could take it before the broker starts. Each test file runs in
+// its own process, with its own hundred ports below that range.
+let nextPort = 20000 + (process.pid % 120) * 100;
+async function freePort() {
+  for (;;) {
+    const port = nextPort++;
+    const free = await new Promise((resolve) => {
+      const s = net.createServer().once('error', () => resolve(false));
+      s.listen(port, () => s.close(() => resolve(true)));
+    });
+    if (free) return port;
+  }
 }
 
 const exited = (p) => new Promise((resolve) => { if (p.exitCode !== null || p.signalCode) resolve(); else p.once('exit', resolve); });
@@ -106,7 +114,7 @@ listener ${d.wsPort} 127.0.0.1\n${tls}`);
   };
 
   d.startBroker = async () => {
-    d.broker = cp.spawn('mosquitto', ['-c', at('mosquitto.conf')], { stdio: 'ignore' });
+    d.broker = cp.spawn('mosquitto', ['-c', at('mosquitto.conf')], { stdio: ['ignore', 'ignore', 'inherit'] });
     processes.add(d.broker);
     await until('the broker starts', () => fs.existsSync(at('broker.pid')) && new Promise((resolve) => {
       const s = net.connect(d.port, '127.0.0.1', () => { s.destroy(); resolve(true); }).on('error', () => resolve(false));
