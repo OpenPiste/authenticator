@@ -949,9 +949,9 @@ If a document about security only lists strong points, don't trust it. This is w
   to change it.
 - **In an open system, withdrawing a scoring device doesn't keep it out.** It can still send scores, by not showing any
   certificate.
-- **The current ESP32 scoring device doesn't show the choice yet.** All components are told which choice was made, but
-  this device doesn't use that yet. If it isn't paired and only paired devices may write, it seems to
-  work while its scores go nowhere.
+- **Not every scoring device shows that it still has to be paired.** All components are told which choice was made. The
+  ESP32 scoring device uses that since December 2026. With older firmware, and perhaps with other devices, a device
+  that isn't paired seems to work while its scores go nowhere.
 
 The competition software and the scoresheet are protected in both cases: nobody can act as one of those without a
 certificate or password.

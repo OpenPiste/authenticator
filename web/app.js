@@ -26,6 +26,7 @@ function app() { // eslint-disable-line no-unused-vars
 
     presence: null,      // { mode, other, access }: another authenticator on the same broker, and who may write there
     reusedCodes: [],     // codes that came in again after they were used
+    replaced: [],        // older certificates of a device that was paired again
     backup: null, crl: null, caFingerprint: '', slots: [],
 
     role: 'apparatus', label: '',
@@ -39,7 +40,7 @@ function app() { // eslint-disable-line no-unused-vars
       this.loginName = localStorage.getItem('operator') || '';
       await this.loadSession();
       // The second use of a code may come long after the page said "Paired".
-      setInterval(() => { if (this.operator && !document.hidden) this.load(['presence', 'reusedCodes']); }, 5000);
+      setInterval(() => { if (this.operator && !document.hidden) this.load(['presence', 'reusedCodes', 'replaced']); }, 5000);
     },
 
     async loadSession() {
@@ -112,7 +113,7 @@ function app() { // eslint-disable-line no-unused-vars
     // Without names: everything.
     async load(names) {
       const SOURCES = {
-        presence: 'presence', reusedCodes: 'listReusedCodes', crl: 'crlStatus', caFingerprint: 'caFingerprint', slots: 'slotStats',
+        presence: 'presence', reusedCodes: 'listReusedCodes', replaced: 'listReplacedCertificates', crl: 'crlStatus', caFingerprint: 'caFingerprint', slots: 'slotStats',
         certificates: 'listCertificates', credentials: 'listCredentials', pool: 'poolStats', backup: 'backupStatus',
       };
       await Promise.all((names || Object.keys(SOURCES)).map(async (name) => {
@@ -184,6 +185,14 @@ function app() { // eslint-disable-line no-unused-vars
         { id: r.certificate_id, role: r.role, device_id: r.device_id, device_label: r.device_label };
     },
 
+    replacedText(r) {
+      const name = r.device_label ? `"${r.device_label}"` : r.device_id;
+      const now = r.new_label && r.new_label !== r.device_label ? `, now as "${r.new_label}"` : '';
+      return `${name} was paired on ${this.time(r.issued_at)} and again on ${this.time(r.new_issued_at)}${now}. ` +
+        'Is this the same device? Then check that it is connected, and revoke its old certificate. If they are two devices ' +
+        `with the same id (${r.device_id}), keep both, and give one of them another id if you can.`;
+    },
+
     slotHint() {
       const s = this.slots.find((x) => x.role === this.role);
       if (!s?.installed) return `New devices can't be paired yet. Once, on the machine with the broker, run: ${this.commands.acl}`;
@@ -230,7 +239,7 @@ function app() { // eslint-disable-line no-unused-vars
           return this.closeTicket();
         }
         if (state?.redeemed_at) {
-          await this.load(['certificates', 'slots', 'backup']);
+          await this.load(['certificates', 'slots', 'backup', 'replaced']);
           const cert = this.certificates.find((c) => !known.has(c.id) && c.role === ticket.role);
           if (!cert && usedFor < 5) return again(usedFor + 1); // it is signed just after the code is used up
           if (cert) { this.paired = cert.device_label || cert.device_id; this.label = ''; }
@@ -248,7 +257,8 @@ function app() { // eslint-disable-line no-unused-vars
 
     closeTicket() { this.ticket = null; },
 
-    async revoke(cert) {
+    // old: the device has a newer certificate
+    async revoke(cert, old) {
       this.revoking = null;
       this.revokeResult = null;
       this.paired = '';
@@ -257,7 +267,7 @@ function app() { // eslint-disable-line no-unused-vars
         const { brokerError } = await this.call('revokeCertificate', cert.id) || {};
         this.revokeResult = brokerError
           ? { ok: false, text: `${name} is revoked, but the broker doesn't know it yet and still accepts it: ${brokerError}. This is tried again every hour.` }
-          : { ok: true, text: `${name} is revoked. If it is still connected, switch it off.` };
+          : { ok: true, text: old ? `The old certificate of ${name} is revoked.` : `${name} is revoked. If it is still connected, switch it off.` };
       } catch (e) {
         this.revokeResult = { ok: false, text: `${name} was not revoked: ${e.message}` };
       }

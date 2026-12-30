@@ -111,6 +111,19 @@ const stmtFindActiveCertsForDevice = db.prepare(`
   SELECT id FROM tier_a_certificates
   WHERE device_id = ? AND role = ? AND revoked_at IS NULL AND id != ?
 `);
+// Still valid, although their device_id has a newer certificate for the same role.
+const stmtListReplaced = db.prepare(`
+  SELECT o.id, o.device_id, o.role, o.device_label, o.issued_at, n.device_label AS new_label, n.issued_at AS new_issued_at
+  FROM tier_a_certificates o
+  JOIN tier_a_certificates n ON n.id = (
+    SELECT MAX(id) FROM tier_a_certificates WHERE device_id = o.device_id AND role = o.role AND revoked_at IS NULL
+  )
+  WHERE o.id < n.id AND o.revoked_at IS NULL AND o.kept_at IS NULL
+    AND o.issued_at > datetime('now', '-${CERT_DAYS} days')
+  ORDER BY o.id
+`);
+const stmtKeep = db.prepare(`UPDATE tier_a_certificates SET kept_at = datetime('now') WHERE id = ?`);
+const stmtAskAgain = db.prepare('UPDATE tier_a_certificates SET kept_at = NULL WHERE device_id = ? AND role = ?');
 const stmtFindLegacyCert = db.prepare(`
   SELECT 1 FROM tier_a_certificates
   WHERE role = ? AND device_id = ? AND cn IS NULL AND revoked_at IS NULL
@@ -174,6 +187,8 @@ const redeemAndClaim = db.transaction(({ ticket, role, deviceId, keyHash }) => {
 const recordCertificate = db.transaction((row, slot, ticketId) => {
   // Again: the slot may have been revoked while the certificate was being signed.
   if (slot && !slot.isLegacy) Slots.hold(slot.name, row.deviceId);
+  // The new device can be any of those that were kept: ask about them once more.
+  stmtAskAgain.run(row.deviceId, row.role);
   const id = stmtInsertCert.run({ ...row, cn: slot && !slot.isLegacy ? slot.name : null }).lastInsertRowid;
   if (ticketId) stmtSetTicketCert.run(id, ticketId);
   return id;
@@ -184,20 +199,6 @@ const markRevoked = db.transaction((row) => {
   stmtRevokeCertRow.run(row.id);
   if (row.cn && stmtCountActiveByCn.get(row.cn).n === 0) Slots.rest(row.cn);
 });
-
-// Records a freshly-issued certificate and revokes whatever it supersedes. A
-// device can only ever hold one live certificate at a time (a fresh grant
-// overwrites its own storage — NVS on the firmware side, data/tls/software-client.*
-// for the CMS itself) — so any previous certificate for this exact device+role is
-// now provably unused and should stop being trusted, not linger as a separate
-// "active" row indefinitely. Re-provisioning/re-issuance is meant to supersede, not
-// accumulate.
-async function _recordAndSupersede(row, slot, ticketId) {
-  const newId = recordCertificate(row, slot, ticketId);
-  for (const old of stmtFindActiveCertsForDevice.all(row.deviceId, row.role, newId)) {
-    await Provisioning.revokeCertificate(old.id);
-  }
-}
 
 const Provisioning = {
   // Operator side — mirrors authenticator/pairing.js's old ticket-code shape, scoped to a
@@ -255,7 +256,9 @@ const Provisioning = {
     // whatever the operator typed when issuing the ticket, since that's already
     // the meaningful name for this device and shouldn't need re-entering.
     const label = deviceLabel || ticket.device_label || null;
-    await _recordAndSupersede({ serial, deviceId, role, deviceLabel: label, certPem }, slot, ticket.id);
+    // An older certificate of this device_id stays valid: it may belong to another device that
+    // is in use (OpenPiste/protocols docs/deployment.md §8). See listReplacedCertificates.
+    recordCertificate({ serial, deviceId, role, deviceLabel: label, certPem }, slot, ticket.id);
 
     return { certPem, caCertPem, serial, name: slot.name };
   },
@@ -278,9 +281,13 @@ const Provisioning = {
     const { certPem, caCertPem, serial } = await CA.issueClientCertificate({
       cn: 'software-cms', publicKey: keys.publicKey, days: CERT_DAYS,
     });
-    await _recordAndSupersede({
+    const newId = recordCertificate({
       serial, deviceId: 'cms', role: 'software', deviceLabel: 'Competition software', certPem,
     });
+    // There is one CMS, and its certificate is made here: the old one is never of someone else.
+    for (const old of stmtFindActiveCertsForDevice.all('cms', 'software', newId)) {
+      await this.revokeCertificate(old.id);
+    }
     fs.writeFileSync(path.join(dir, 'software-client.key'), await CA.exportPrivateKeyPem(keys.privateKey), { mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'software-client.crt'), certPem);
     return { certPem, caCertPem, serial };
@@ -299,14 +306,20 @@ const Provisioning = {
     stmtCloseReusedByCert.run(certificateId);
   },
 
+  // For the operator to decide: is it the same device, so that the old one can go?
+  listReplacedCertificates() {
+    return stmtListReplaced.all();
+  },
+  keepCertificate(id) {
+    return { kept: stmtKeep.run(id).changes };
+  },
+
   listCertificates() {
     return stmtListCerts.all();
   },
 
   // Records the revocation for the CRL, marks the row revoked and rewrites ca.crl.
-  // The broker only knows after pushCrlToBroker(); api.js does both for the operator. A
-  // certificate that is replaced waits for the next push: if the answer with the new one
-  // got lost, the device still needs the old one.
+  // The broker only knows after pushCrlToBroker(); api.js does both for the operator.
   async revokeCertificate(id) {
     const row = stmtFindCertById.get(id);
     if (!row || row.revoked_at) return row || null;

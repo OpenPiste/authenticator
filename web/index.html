@@ -66,6 +66,13 @@
           <button @click="act('closeReusedCode', r.id)">The right device was paired</button>
         </div>
       </template>
+      <template x-for="r in replaced" :key="r.id">
+        <div class="notice info replaced-certificate">
+          <p><strong>This device already had a certificate.</strong> <span x-text="replacedText(r)"></span></p>
+          <button @click="revoke(r, true)">Same device: revoke the old one</button>
+          <button @click="act('keepCertificate', r.id)">Two devices: keep both</button>
+        </div>
+      </template>
       <div class="notice err" id="crl-warning" x-show="crl?.isWarning">
         <p x-text="crl?.isStale
           ? 'The broker’s revocation list has expired: the broker refuses every device with a certificate.'

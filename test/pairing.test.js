@@ -60,11 +60,29 @@ test('pairing a device', async (t) => {
     assert.equal((await service.page('listReusedCodes')).length, 1);
   });
 
-  await t.test('pairing again replaces the certificate and keeps the name', async () => {
+  await t.test('pairing again keeps the name, and revokes nothing without asking', async () => {
     const again = await d.pair(service);
     assert.match(new X509Certificate(again.cert).subject, /CN=apparatus-01/);
-    const mine = (await service.page('listCertificates')).filter((c) => c.device_id === 'box');
-    assert.deepEqual(mine.map((c) => !!c.revoked_at).sort(), [false, true]);
+    for (const device of [box, again]) (await d.connect(device)).end(true);
+
+    const [old, ...more] = await service.page('listReplacedCertificates');
+    assert.equal(more.length, 0);
+    assert.equal(old.device_id, 'box');
+    await service.page('keepCertificate', old.id);
+    assert.equal((await service.page('listReplacedCertificates')).length, 0, 'the operator kept both');
+
+    // A third time: it can be any of the two.
+    const third = await d.pair(service);
+    const replaced = await service.page('listReplacedCertificates');
+    assert.equal(replaced.length, 2);
+    for (const { id } of replaced) assert.equal((await service.page('revokeCertificate', id)).brokerError, null);
+    await until('the broker refuses the old ones', async () => await refused(d, box) && await refused(d, again));
+    (await d.connect(third)).end(true);
+    assert.equal((await service.page('listReplacedCertificates')).length, 0);
+
+    // The name still belongs to this device.
+    const next = await d.pair(service, { device_id: 'next' });
+    assert.doesNotMatch(new X509Certificate(next.cert).subject, /CN=apparatus-01/);
   });
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "openpiste-authenticator",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "OpenPiste provisioning authority: CA, ticket codes, client certificates and credentials for an OPP2 broker",
   "license": "MIT",
   "main": "index.js",

@@ -600,7 +600,7 @@ no warning in advance yet:
 |---|---|---|
 | the list of withdrawn certificates | 180 days | automatic, every week and at each start |
 | the authenticator's own certificates | 398–400 days | automatic |
-| the certificate of a device | 400 days | **you:** pair it again. You don't have to withdraw it first |
+| the certificate of a device | 400 days | **you:** pair it again. The pairing page then asks whether the old certificate may be withdrawn |
 | the certificate of the competition software | 400 days | **you:** `sudo openpiste-authenticator issue-cms`, and follow the instructions it shows |
 | the certificate of the broker | 825 days | **you:** `sudo openpiste-authenticator server-cert`. All pistes are disconnected for a moment, and the competition software has to be restarted if it uses this certificate |
 | the certificate of the CA | 825 days | **you:** a new CA, and pair every device again |

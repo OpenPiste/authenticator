@@ -34,6 +34,8 @@ const api = {
   },
   async listReusedCodes() { return Provisioning.listReusedCodes(); },
   async closeReusedCode(ticketId) { return Provisioning.closeReusedCode(ticketId); },
+  async listReplacedCertificates() { return Provisioning.listReplacedCertificates(); },
+  async keepCertificate(id) { return Provisioning.keepCertificate(id); },
   async slotStats() { return Slots.stats(); },
   async purgeRevokedCertificates() { return Provisioning.purgeRevokedCertificates(); },
   // For the operator to compare with what a device shows. null: no CA yet.
