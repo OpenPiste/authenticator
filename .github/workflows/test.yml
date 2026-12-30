@@ -1,0 +1,53 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Mosquitto, only its programs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq mosquitto
+          sudo systemctl disable --now mosquitto
+      - run: npm ci
+      - run: npm test
+      - name: Scripts can be read
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The tag is the version in package.json
+        run: test "$TAG" = "v$(node -p "require('./package.json').version")"
+      - run: npm pack
+      - name: Release
+        run: |
+          pre=(); if [[ "$TAG" == *-* ]]; then pre=(--prerelease); fi
+          gh release create "$TAG" openpiste-authenticator-*.tgz --verify-tag --generate-notes "${pre[@]}"
