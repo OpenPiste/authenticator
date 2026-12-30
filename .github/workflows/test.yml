@@ -47,6 +47,11 @@ jobs:
       - name: The tag is the version in package.json
         run: test "$TAG" = "v$(node -p "require('./package.json').version")"
       - run: npm pack
+      - name: The release can be installed
+        run: |
+          mkdir /tmp/try && tar -xzf openpiste-authenticator-*.tgz -C /tmp/try && cd /tmp/try/package
+          cp locked-versions.json package-lock.json
+          for v in 11 12; do npx --yes npm@$v ci --omit=dev && node -e "new (require('better-sqlite3'))(':memory:')"; done
       - name: Release
         run: |
           pre=(); if [[ "$TAG" == *-* ]]; then pre=(--prerelease); fi

@@ -1,10 +1,12 @@
 {
   "name": "openpiste-authenticator",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.3",
   "description": "OpenPiste provisioning authority: CA, ticket codes, client certificates and credentials for an OPP2 broker",
   "license": "MIT",
   "main": "index.js",
-  "engines": { "node": ">=20.19" },
+  "engines": {
+    "node": ">=20.19"
+  },
   "files": [
     "*.js",
     "broker/",
@@ -12,10 +14,11 @@
     "scripts/",
     "web/",
     "docs/",
-    "npm-shrinkwrap.json"
+    "locked-versions.json"
   ],
   "scripts": {
     "start": "node server.js",
+    "prepack": "node -e \"fs.copyFileSync('package-lock.json', 'locked-versions.json')\"",
     "test": "node --test --test-concurrency=4 test/*.test.js"
   },
   "dependencies": {
@@ -24,6 +27,9 @@
     "mqtt": "5.15.1",
     "qrcode": "1.5.4",
     "reflect-metadata": "0.2.2"
+  },
+  "allowScripts": {
+    "better-sqlite3": true
   },
   "repository": {
     "type": "git",

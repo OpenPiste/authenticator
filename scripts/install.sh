@@ -104,6 +104,8 @@ install_code() {
   rm -rf /opt/.openpiste-authenticator.* # from an attempt that was interrupted
   stage="$(mktemp -d /opt/.openpiste-authenticator.XXXXXX)"
   (cd "$SRC" && tar --exclude=./node_modules --exclude=./test --exclude=./.git -cf - .) | tar -xf - -C "$stage"
+  # npm never puts package-lock.json in a release: there it has another name (package.json's prepack).
+  if [[ ! -f "$stage/package-lock.json" ]]; then cp "$stage/locked-versions.json" "$stage/package-lock.json"; fi
   # npm runs package install scripts: as the unprivileged user, never as root.
   chown -R "$AUTH_USER" "$stage"
   if ! (cd "$stage" && sudo -u "$AUTH_USER" env HOME="$stage" npm ci --omit=dev --no-audit --no-fund); then
