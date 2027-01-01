@@ -16,8 +16,8 @@ const commands = {
     const r = Mosquitto.writeFiles(dir, cn);
     console.log(`Access: ${r.access}. ${r.credentials} Tier B credential(s), ${r.slots} slots, ${r.certificates} certificate(s) without a slot.`);
     if (!r.cmsHasCertificate) {
-      console.error('WARNING: the CMS has no active certificate (software-cms): with this ACL the');
-      console.error('  broker refuses its software/* messages.');
+      console.error('Note: the competition software has no certificate yet, so the broker refuses what it sends.');
+      if (Config.IS_SERVICE) console.error('  scripts/install.sh makes one, with --cms-user and --cms-dir.');
     }
   },
   // Once the broker has loaded the files in that folder
