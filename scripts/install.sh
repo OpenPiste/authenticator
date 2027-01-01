@@ -64,15 +64,20 @@ echo "==> Checking"
 [[ -d /run/systemd/system ]] || fail "This needs systemd."
 command -v mosquitto >/dev/null || fail "Mosquitto is not on this machine; the authenticator must run next to it. scripts/provision-broker.sh installs it."
 for c in openssl python3 curl; do command -v "$c" >/dev/null || fail "Install $c first."; done
+command -v node >/dev/null || fail "Node.js is not on this machine. README.md tells how to install it."
 node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=12)||(a===20&&b>=19)?0:1)' \
-  || fail "Node 20.19 or later is needed (this is $(node --version 2>/dev/null || echo none))."
+  || fail "Node 20.19 or later is needed, and this is $(node --version). README.md tells how to install it."
+command -v npm >/dev/null || fail "npm is not on this machine: some systems have it apart from Node.js. Install it with: sudo apt install npm"
 if [[ -n "$CMS_USER" ]]; then id "$CMS_USER" >/dev/null 2>&1 || fail "There is no user $CMS_USER."; fi
 if [[ -n "$CMS_DIR" ]]; then
   [[ "$CMS_DIR" == /* ]] || fail "--cms-dir needs a full path."
   [[ -n "$CMS_USER" ]] || fail "--cms-dir also needs --cms-user: who may read the keys in it?"
 fi
 if [[ "$(hostname -s)" != openpiste ]]; then
-  echo "Note: this machine is called $(hostname -s). Devices look for openpiste.local: set that name before pairing."
+  echo "Note: this machine is called $(hostname -s). Devices look for openpiste.local: set that name before pairing, see README.md."
+# Without avahi this machine finds itself by that name, but no other machine does.
+elif ! systemctl is-active --quiet avahi-daemon; then
+  echo "Note: avahi-daemon doesn't run, so devices can't find openpiste.local. To install it: sudo apt install avahi-daemon"
 fi
 
 NEW_CA=0
@@ -173,7 +178,8 @@ if ! grep -rqs "^listener 8883" /etc/mosquitto/mosquitto.conf /etc/mosquitto/con
 fi
 if [[ -n "$CMS_DIR" && ! -f "$CMS_DIR/software-client.crt" ]]; then
   echo "==> The competition software's certificate for the broker"
-  "$CTL" issue-cms
+  "$CTL" issue-cms >/dev/null # it tells what to do next, and that follows here
+  echo "In $CMS_DIR. Restart the competition software to use it."
 fi
 
 echo "==> Service and sudo grant"

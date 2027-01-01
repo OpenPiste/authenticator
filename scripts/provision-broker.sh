@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Piet Wauters
-# provision-broker.sh — make this machine capable of being the OPP2 broker host
-# from a genuinely clean install: Mosquitto's base (non-TLS) listeners, and a local
-# chrony NTP server (docs/level2.md §4.3 — "The broker host SHOULD also run a local
-# NTP server... On Linux, chrony is recommended"). The two are bundled in one script
-# deliberately: devices reach the NTP server at the same address as the broker, so
-# it only makes sense to set up chrony on whichever machine is actually running
-# Mosquitto.
+# provision-broker.sh — make this machine capable of being the OPP2 broker host from a
+# genuinely clean install: Mosquitto's base (non-TLS) listeners; avahi, which makes the
+# machine known in the network by its name, openpiste.local; and a local chrony NTP server
+# (docs/level2.md §4.3 — "The broker host SHOULD also run a local NTP server... On Linux,
+# chrony is recommended"). They are bundled in one script deliberately: devices reach the
+# NTP server at the same address as the broker, so it only makes sense to set them up on
+# whichever machine is actually running Mosquitto.
 #
-# What this does NOT do: configure Mosquitto's TLS listeners (8883, 9002) — those
-# depend on data/tls/{ca,server}.{crt,key} existing first (generate-tls-cert.sh),
-# and are created by install-broker-cert.sh once the certs are actually there. This
-# script only creates the two listeners that never depend on TLS material: 1883
-# (plain MQTT) and 9001 (plain WebSockets).
+# What this does NOT do: configure Mosquitto's TLS listeners (8883, 9002). Those need
+# certificates first; the authenticator's install.sh makes both. This script only creates
+# the two listeners that never depend on TLS material: 1883 (plain MQTT) and 9001 (plain
+# WebSockets).
 #
 # Idempotent and non-destructive: skips package install if already present, skips
 # each listener stanza if one already exists (anywhere in mosquitto.conf or
@@ -23,7 +22,7 @@
 #
 # Usage:
 #   ./scripts/provision-broker.sh
-#   ./scripts/provision-broker.sh --yes   # answer both prompts "yes" non-interactively
+#   ./scripts/provision-broker.sh --yes   # answer all prompts "yes" non-interactively
 #                                          #   (for scripted/first-boot callers with no tty)
 
 set -euo pipefail
@@ -103,13 +102,33 @@ if ! command -v mosquitto &>/dev/null || [[ "$NEED_1883" == 1 || "$NEED_9001" ==
 
     sudo systemctl enable mosquitto
     sudo systemctl restart mosquitto
-    echo "Mosquitto running with listener(s) 1883/9001. TLS listeners (8883, 9002)"
-    echo "still need ./scripts/generate-tls-cert.sh + ./scripts/install-broker-cert.sh."
+    echo "Mosquitto running with listener(s) 1883/9001. Installing the authenticator adds the"
+    echo "encrypted ones, 8883 and 9002."
   else
     echo "Skipped — Mosquitto not installed/configured by this run."
   fi
 else
   echo "Mosquitto already installed with listeners 1883 and 9001 present, skipping."
+fi
+
+# ---------------------------------------------------------------------------
+# Avahi: tells the network that this machine is <its name>.local. Without it the machine
+# still finds itself by that name, but no device does.
+# ---------------------------------------------------------------------------
+if [[ ! -x /usr/sbin/avahi-daemon ]]; then
+  echo ""
+  echo "Devices look for this machine by its name, openpiste.local. That needs avahi-daemon."
+  if [[ "$ASSUME_YES" == 1 ]]; then
+    ANSWER=y
+  else
+    read -r -p "Install it now? [y/N] " ANSWER
+  fi
+  if [[ "$ANSWER" == "y" || "$ANSWER" == "Y" ]]; then
+    sudo apt-get update -y
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y avahi-daemon
+  else
+    echo "Skipped: avahi-daemon not installed by this run."
+  fi
 fi
 
 # ---------------------------------------------------------------------------
