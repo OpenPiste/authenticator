@@ -11,6 +11,7 @@
 // The authenticator does not use the CMS's MQTT client directly: the caller passes a
 // publishResponse(topic, body) function that adds the common OPP2 fields and
 // publishes (QoS 1, not retained). See lib/opp2Client.js.
+const CA           = require('./ca');
 const Provisioning = require('./provisioning');
 
 const ROLES = ['apparatus', 'scoresheet', 'remote', 'var'];
@@ -45,9 +46,14 @@ async function handleProvisionRequest(rawMessage, publishResponse) {
     return;
   }
 
+  // In every answer: another component can have the same device_id, and has to recognise that
+  // this one is not for it.
+  const keyFingerprint = CA.csrKeyFingerprint(csr);
+  const answer = (body) => respond(publishResponse, deviceId, keyFingerprint ? { ...body, key_fingerprint: keyFingerprint } : body);
+
   if (!code || !ROLES.includes(role) || !csr) {
     console.warn(`[OPP2] Tier A provisioning request from ${deviceId}: malformed request`);
-    return respond(publishResponse, deviceId, { status: 'denied', reason: 'malformed_request' });
+    return answer({ status: 'denied', reason: 'malformed_request' });
   }
 
   let result;
@@ -56,27 +62,27 @@ async function handleProvisionRequest(rawMessage, publishResponse) {
   } catch (err) {
     console.error(`[OPP2] Tier A provisioning error for ${deviceId}:`, err.message);
     // Includes a malformed CSR or one whose signature does not verify.
-    return respond(publishResponse, deviceId, { status: 'denied', reason: 'signing_failed' });
+    return answer({ status: 'denied', reason: 'signing_failed' });
   }
 
   // The answer to the first delivery is on its way: a refusal now could overtake it.
-  if (result?.repeated) {
+  if (result?.ignore) {
     console.log(`[OPP2] Tier A provisioning request from ${deviceId} received twice; ignored`);
     return;
   }
 
   if (!result) {
     console.log(`[OPP2] Tier A provisioning denied for ${deviceId} (role ${role}): invalid or expired code`);
-    return respond(publishResponse, deviceId, { status: 'denied', reason: 'invalid_or_expired_code' });
+    return answer({ status: 'denied', reason: 'invalid_or_expired_code' });
   }
 
   if (result.noSlot) {
     console.warn(`[OPP2] Tier A provisioning denied for ${deviceId} (role ${role}): no free slot; see the pairing page`);
-    return respond(publishResponse, deviceId, { status: 'denied', reason: 'no_free_slot' });
+    return answer({ status: 'denied', reason: 'no_free_slot' });
   }
 
-  console.log(`[OPP2] Tier A provisioning granted for ${deviceId} (role ${role}, ${result.name}, serial ${result.serial})`);
-  respond(publishResponse, deviceId, { status: 'granted', role, cert: result.certPem, ca_cert: result.caCertPem });
+  console.log(`[OPP2] Tier A provisioning granted${result.repeated ? ' again' : ''} for ${deviceId} (role ${result.role}, ${result.name}, serial ${result.serial})`);
+  answer({ status: 'granted', role: result.role, cert: result.certPem, ca_cert: result.caCertPem });
 }
 
 module.exports = { REQUEST_TOPIC, handleProvisionRequest };

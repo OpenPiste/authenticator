@@ -4,7 +4,7 @@
 const test   = require('node:test');
 const assert = require('node:assert/strict');
 const tls = require('tls');
-const { X509Certificate } = require('crypto');
+const { X509Certificate, createHash, createPublicKey } = require('crypto');
 const { deployment, until, sleep } = require('./setup');
 
 async function running(t) {
@@ -13,6 +13,8 @@ async function running(t) {
   await d.startBroker();
   return { d, data, service: await d.startActive(data) };
 }
+const fingerprint = (privateKey) => createHash('sha256')
+  .update(createPublicKey(privateKey).export({ type: 'spki', format: 'der' })).digest('hex');
 const refused = (d, device) => d.connect(device).then((c) => { c.end(true); return false; }, () => true);
 
 test('pairing a device', async (t) => {
@@ -49,8 +51,18 @@ test('pairing a device', async (t) => {
     assert.notEqual(answer, 'open');
   });
 
-  await t.test('the same request once more gets no second answer and no alert', async () => {
-    assert.equal(await d.send(box.message, 800), null);
+  await t.test('every answer names the key it is for', () => {
+    assert.equal(box.answer.key_fingerprint, fingerprint(box.key));
+  });
+
+  await t.test('the same request once more gets the same certificate, and no alert', async () => {
+    const again = await d.send(box.message);
+    assert.equal(again.cert, box.cert);
+    assert.equal(again.ca_cert, box.answer.ca_cert);
+    assert.equal(again.key_fingerprint, box.answer.key_fingerprint);
+    assert.equal((await d.send({ ...box.message, role: 'remote' })).role, 'apparatus', 'the first request counts');
+    assert.equal((await d.send({ ...box.message, device_id: 'copy' })).status, 'denied');
+    assert.equal((await service.page('listCertificates')).filter((c) => c.device_id === 'box').length, 1);
     assert.equal((await service.page('listReusedCodes')).length, 0);
   });
 
@@ -93,9 +105,66 @@ test('requests that must fail', async (t) => {
 
   assert.equal((await send({ role: 'remote' })).reason, 'invalid_or_expired_code');
   assert.equal((await send({ role: 'software' })).reason, 'malformed_request');
-  assert.equal((await send({ csr: 'nonsense' })).reason, 'signing_failed');
+  const nonsense = await send({ csr: 'nonsense' });
+  assert.equal(nonsense.reason, 'signing_failed');
+  assert.ok(!('key_fingerprint' in nonsense));
+  for (const fields of [{ role: 'remote' }, { role: 'software' }]) {
+    const { key, message } = await d.newRequest({ code, ...fields });
+    assert.equal((await d.send(message)).key_fingerprint, fingerprint(key), 'also when denied');
+  }
   assert.equal(await d.send((await d.newRequest({ code, device_id: 'a/b' })).message, 800), null);
   assert.equal((await send({})).status, 'granted', 'the code is still good after all that');
+});
+
+test('a lost grant is not repeated for ever', async (t) => {
+  const { d, data, service } = await running(t);
+  const late = await d.pair(service, { device_id: 'late' });
+  const revoked = await d.pair(service, { device_id: 'revoked' });
+
+  const Database = require('better-sqlite3');
+  const db = new Database(`${data}/authenticator.db`);
+  const shift = (minutes) => db.prepare("UPDATE tier_a_tickets SET redeemed_at = datetime('now', ?) WHERE code = ?").run(`-${minutes} minutes`, late.code);
+  shift(4);
+  assert.equal((await d.send(late.message)).cert, late.cert);
+  shift(6);
+  db.close();
+  assert.equal((await d.send(late.message)).reason, 'invalid_or_expired_code');
+
+  const { id } = (await service.page('listCertificates')).find((c) => c.device_id === 'revoked');
+  await service.page('revokeCertificate', id);
+  assert.equal((await d.send(revoked.message)).reason, 'invalid_or_expired_code');
+  assert.equal((await service.page('listReusedCodes')).length, 0, 'nobody else knew the code');
+});
+
+test('a lost grant is repeated after a restart', async (t) => {
+  const { d, data, service } = await running(t);
+  const box = await d.pair(service);
+  await service.stop();
+  await d.startActive(data);
+  assert.equal((await d.send(box.message)).cert, box.cert);
+});
+
+test('the same request delivered twice at once gives one certificate', async (t) => {
+  const { d, service } = await running(t);
+  const { code } = await service.page('createTicket', 'apparatus', 'x');
+  const { message } = await d.newRequest({ code });
+  const answers = await Promise.all([d.send(message), d.send(message), d.send(message)]);
+  assert.deepEqual(answers.map((a) => a.status), ['granted', 'granted', 'granted']);
+  assert.equal(new Set(answers.map((a) => a.cert)).size, 1);
+  assert.equal((await service.page('listCertificates')).filter((c) => c.device_id === 'box').length, 1);
+  assert.equal((await service.page('listReusedCodes')).length, 0);
+});
+
+test('the same wrong code delivered twice counts once', async (t) => {
+  const { d, service } = await running(t);
+  const { code } = await service.page('createTicket', 'apparatus', 'x');
+  const wrong = code === '000000' ? '000001' : '000000';
+  const guess = async (i) => (await d.newRequest({ code: wrong, device_id: `guess${i}` })).message;
+  const first = await guess(0);
+  for (let i = 0; i < 12; i++) assert.equal((await d.send(first)).reason, 'invalid_or_expired_code');
+  for (let i = 1; i < 9; i++) await d.send(await guess(i));
+  const last = await d.newRequest({ code });
+  assert.equal((await d.send(last.message)).status, 'granted', 'nine different requests: still open');
 });
 
 test('ten wrong codes cancel every open code', async (t) => {
