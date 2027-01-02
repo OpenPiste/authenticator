@@ -16,6 +16,9 @@ const TICKET_TTL_MINUTES = 5;
 // Wrong codes accepted while any code is armed, before all of them are cancelled
 // (deployment.md §8, recommended: at most 10).
 const MAX_FAILED_CODES = 10;
+// How long after a grant the same request gets the same grant again: the component may have
+// lost its connection just when the answer was sent (deployment.md §8, "A lost grant").
+const REPEAT_GRANT = '-5 minutes';
 // How long a used code is still recognised, to alert the operator when it comes in again.
 const REUSE_WINDOW = '-1 hour';
 const CERT_DAYS = 400; // deployment-scale per docs/level2.md §30.5, not the CA's own multi-year life
@@ -71,6 +74,11 @@ const stmtSetTicketCert = db.prepare('UPDATE tier_a_tickets SET certificate_id =
 const stmtFindUsedByCode = db.prepare(`
   SELECT * FROM tier_a_tickets
   WHERE code = ? AND redeemed_at > datetime('now', ?) ORDER BY id DESC LIMIT 1
+`);
+const stmtFindGrant = db.prepare(`
+  SELECT c.serial, c.role, c.cert_pem, COALESCE(c.cn, c.role || '-' || c.device_id) AS name
+  FROM tier_a_tickets t JOIN tier_a_certificates c ON c.id = t.certificate_id
+  WHERE t.id = ? AND t.redeemed_at > datetime('now', ?) AND c.device_id = ? AND c.revoked_at IS NULL
 `);
 // Opens a closed alert again: this is another request.
 const stmtMarkReused = db.prepare(`
@@ -142,28 +150,38 @@ let lastPush = Promise.resolve();
 
 // Counted over all senders together: MQTT doesn't tell who sent a request, and the sender
 // chooses its device_id. Issuing another code while one is armed doesn't start a new count.
-let failedCodes = 0;
-function countFailedCode() {
-  if (stmtCountArmed.get().n === 0) { failedCodes = 0; return; }
-  if (++failedCodes < MAX_FAILED_CODES) return;
-  failedCodes = 0;
+// A Set of requests, because MQTT can deliver the same one twice.
+const failedCodes = new Set();
+function countFailedCode(request) {
+  if (stmtCountArmed.get().n === 0) { failedCodes.clear(); return; }
+  failedCodes.add(crypto.createHash('sha256').update(JSON.stringify(request)).digest('hex'));
+  if (failedCodes.size < MAX_FAILED_CODES) return;
+  failedCodes.clear();
   const { changes } = stmtDisarmAll.run();
   console.warn(`[authenticator] ${MAX_FAILED_CODES} wrong ticket codes: cancelled ${changes} open code(s)`);
 }
 
-const hashKey = async (publicKey) => crypto.createHash('sha256').update(await CA.publicKeyDer(publicKey)).digest('hex');
+// Tickets whose certificate is being signed now.
+const signing = new Set();
 
 // For a code that is not valid (any more). A component makes a new key for every request
-// (deployment.md §8), so the same key is the same request, delivered twice by MQTT: true.
+// (deployment.md §8), so the same key is the same request once more: delivered twice by MQTT, or
+// sent again because the answer got lost. It gets the same grant, for a few minutes.
 // Another key, or no valid request at all: someone else knew the code.
-async function isRepeatedRequest({ code, deviceId, csrPem }) {
+// Resolves to the grant, { ignore: true }, { refused: true } (too late), or null (not a repeat).
+async function repeatedRequest({ code, deviceId, csrPem }) {
   const used = stmtFindUsedByCode.get(code, REUSE_WINDOW);
-  if (!used) return false;
-  const keyHash = await CA.verifyCsr(csrPem).then(hashKey).catch(() => null);
-  if (keyHash && keyHash === used.key_hash) return true;
-  stmtMarkReused.run(deviceId, used.id);
-  console.warn(`[authenticator] the code of ticket ${used.id} was used a second time, by ${deviceId}; see the pairing page`);
-  return false;
+  if (!used) return null;
+  const keyHash = await CA.verifyCsr(csrPem).then(CA.keyFingerprint).catch(() => null);
+  if (!keyHash || keyHash !== used.key_hash) {
+    stmtMarkReused.run(deviceId, used.id);
+    console.warn(`[authenticator] the code of ticket ${used.id} was used a second time, by ${deviceId}; see the pairing page`);
+    return null;
+  }
+  if (signing.has(used.id)) return { ignore: true }; // the answer is on its way
+  const grant = stmtFindGrant.get(used.id, REPEAT_GRANT, deviceId);
+  if (!grant) return { refused: true };
+  return { certPem: grant.cert_pem, caCertPem: CA.caCertificatePem(), serial: grant.serial, name: grant.name, role: grant.role, repeated: true };
 }
 
 // Uses up the ticket and picks the name for the certificate in one transaction, so two
@@ -206,7 +224,7 @@ const Provisioning = {
   // createdBy: who issues it, as a label (the CMS user's name).
   createTicket(role, deviceLabel, createdBy) {
     if (!ROLES.includes(role)) throw new Error(`Invalid role: ${role}`);
-    if (stmtCountArmed.get().n === 0) failedCodes = 0;
+    if (stmtCountArmed.get().n === 0) failedCodes.clear();
     let code;
     for (let attempt = 0; attempt < 10; attempt++) {
       code = randomCode();
@@ -225,30 +243,38 @@ const Provisioning = {
 
   // Device side, via authenticator/mqttProvisioning.js — verifies the ticket and the
   // CSR, signs it with the authenticator's CA, and records the issuance. Resolves to
-  // { certPem, caCertPem, serial, name }, null if the ticket is invalid, expired or
-  // already redeemed, { noSlot: true }, or { repeated: true } for the same request once more. Rejects if the CSR is malformed or its signature is invalid.
+  // { certPem, caCertPem, serial, name, role } (with repeated: true for the same request once
+  // more), null if the ticket is invalid, expired or already redeemed, { noSlot: true }, or
+  // { ignore: true }. Rejects if the CSR is malformed or its signature is invalid.
   async signCertificate({ code, role, deviceId, deviceLabel, csrPem }) {
     if (!ROLES.includes(role)) return null;
     if (!DEVICE_ID_RE.test(deviceId || '')) return null;
     const ticket = stmtFindLiveByCode.get(code);
     if (!ticket || ticket.role !== role) {
-      if (!ticket && await isRepeatedRequest({ code, deviceId, csrPem })) return { repeated: true };
-      countFailedCode();
+      const repeated = ticket ? null : await repeatedRequest({ code, deviceId, csrPem });
+      if (repeated) return repeated.refused ? null : repeated;
+      countFailedCode([code, deviceId, csrPem]);
       return null;
     }
 
     // A malformed or tampered CSR is refused before the ticket is used up.
     const publicKey = await CA.verifyCsr(csrPem);
-    const slot = redeemAndClaim.immediate({ ticket, role, deviceId, keyHash: await hashKey(publicKey) });
-    if (!slot) return await isRepeatedRequest({ code, deviceId, csrPem }) ? { repeated: true } : null;
+    const slot = redeemAndClaim.immediate({ ticket, role, deviceId, keyHash: CA.keyFingerprint(publicKey) });
+    if (!slot) {
+      const repeated = await repeatedRequest({ code, deviceId, csrPem });
+      return !repeated || repeated.refused ? null : repeated;
+    }
     if (slot.noSlot) return slot;
 
     let issued;
+    signing.add(ticket.id);
     try {
       issued = await CA.issueClientCertificate({ cn: slot.name, publicKey, days: CERT_DAYS });
     } catch (e) {
       if (slot.isNew) Slots.release(slot.name);
       throw e;
+    } finally {
+      signing.delete(ticket.id);
     }
     const { certPem, caCertPem, serial } = issued;
     // The device itself never sends a label in practice (the firmware's
@@ -260,7 +286,7 @@ const Provisioning = {
     // is in use (OpenPiste/protocols docs/deployment.md §8). See listReplacedCertificates.
     recordCertificate({ serial, deviceId, role, deviceLabel: label, certPem }, slot, ticket.id);
 
-    return { certPem, caCertPem, serial, name: slot.name };
+    return { certPem, caCertPem, serial, name: slot.name, role };
   },
 
   // The certificate of the CMS's own OPP2 client — the "shouldn't the CMS itself

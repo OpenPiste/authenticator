@@ -132,13 +132,22 @@ async function verifyCsr(csrPem) {
   return csr.publicKey;
 }
 
+// SHA-256 of a public key's SubjectPublicKeyInfo, in lowercase hexadecimal (deployment.md §8,
+// "Comparing keys").
+function keyFingerprint(publicKey) {
+  return crypto.createHash('sha256').update(Buffer.from(publicKey.rawData)).digest('hex');
+}
+
+// Of the key in a CSR, also when its signature is wrong. null if it can't be read.
+function csrKeyFingerprint(csrPem) {
+  try { return keyFingerprint(new (lib().Pkcs10CertificateRequest)(csrPem).publicKey); } catch { return null; }
+}
+
+const caCertificatePem = () => fs.readFileSync(CA_CERT, 'utf8');
+
 // SHA-256 of the CA certificate's DER encoding, in lowercase hexadecimal (deployment.md §8).
 function fingerprint() {
   return new crypto.X509Certificate(fs.readFileSync(CA_CERT)).fingerprint256.replace(/:/g, '').toLowerCase();
-}
-
-function publicKeyDer(publicKey) {
-  return Buffer.from(publicKey.rawData);
 }
 
 const CLIENT_AUTH = '1.3.6.1.5.5.7.3.2';
@@ -243,6 +252,6 @@ function crlNumberExtension(n) {
 
 module.exports = {
   TLS_DIR, CA_KEY, CA_CERT, CRL_FILE,
-  verifyCsr, publicKeyDer, issueClientCertificate, issueServerCertificate, generateKeyPair, exportPrivateKeyPem, certificateNotAfter, hasExactIssuer,
-  recordRevocation, writeCrl, fingerprint,
+  verifyCsr, issueClientCertificate, issueServerCertificate, generateKeyPair, exportPrivateKeyPem, certificateNotAfter, hasExactIssuer,
+  recordRevocation, writeCrl, fingerprint, caCertificatePem, keyFingerprint, csrKeyFingerprint,
 };
